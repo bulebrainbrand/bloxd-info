@@ -102,7 +102,13 @@ const setPublishedGame = async (browser) => {
       }
     }
     if (byId.size === 0) throw new Error("no custom games captured");
-    writeJsonSafely("custom_game_data.json", { results: [...byId.values()] });
+    // custom_game_data.json grew to 87MB and GitHub rejects pushes of it,
+    // so new snapshots go to one file per day under custom_game_data/.
+    const day = new Date().toISOString().slice(0, 10);
+    fs.mkdirSync("custom_game_data", { recursive: true });
+    writeJsonSafely(`custom_game_data/${day}.json`, {
+      results: [...byId.values()],
+    });
   } finally {
     await page.close().catch(() => {});
   }

@@ -61,14 +61,22 @@ const setPublishedGame = async (browser) => {
   const page = await browser.newPage();
   const byId = new Map();
   page.on("response", async (res) => {
-    if (!res.url().includes("/get-published-game-previews")) return;
+    if (!res.url().includes("published-game-previews")) return;
     try {
       const json = await res.json();
-      for (const game of json.results ?? []) {
-        if (game.schematicId && !byId.has(game.schematicId)) {
-          byId.set(game.schematicId, game);
+      // get-published-game-previews returns { results: [...] };
+      // get-top-published-game-previews returns shelves keyed by name.
+      const lists = Array.isArray(json.results)
+        ? [json.results]
+        : Object.values(json).filter(Array.isArray);
+      for (const list of lists) {
+        for (const game of list) {
+          if (game.schematicId && !byId.has(game.schematicId)) {
+            byId.set(game.schematicId, game);
+          }
         }
       }
+      console.log(`captured ${res.url().split("/").pop()}: ${byId.size} games`);
     } catch {}
   });
   try {
@@ -84,7 +92,7 @@ const setPublishedGame = async (browser) => {
         await page.waitForTimeout(500);
       }
       console.log(`custom games page ${pageNumber}: ${byId.size} games so far`);
-      if (byId.size === before) {
+      if (byId.size === before && pageNumber > 1) {
         console.log(`no new games on page ${pageNumber}, stopping`);
         break;
       }

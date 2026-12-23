@@ -13,7 +13,7 @@ const writeJsonSafely = (filePath, data) => {
     }
   }
   history.push({ at: new Date().toISOString(), data });
-  fs.writeFileSync(filePath, JSON.stringify(history, null, 2));
+  fs.writeFileSync(filePath, JSON.stringify(history));
 };
 
 const waitForResponseData = (page, urlFragment, outputPath, timeoutMs = 30000) =>

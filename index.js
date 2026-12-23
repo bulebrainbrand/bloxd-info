@@ -70,13 +70,17 @@ const setPublishedGame = async (browser) => {
         ? [json.results]
         : Object.values(json).filter(Array.isArray);
       for (const list of lists) {
-        for (const game of list) {
+        for (const entry of list) {
+          // Entries are { type, preview: {...} } now; older shape was flat.
+          const game = entry.preview ?? entry;
           if (game.schematicId && !byId.has(game.schematicId)) {
             byId.set(game.schematicId, game);
           }
         }
       }
-      console.log(`captured ${res.url().split("/").pop()}: ${byId.size} games`);
+      console.log(
+        `captured ${res.url().split("/").pop()} status=${res.status()}: ${byId.size} games, keys=${Object.keys(json)}, sample=${JSON.stringify(json).slice(0, 500)}`,
+      );
     } catch {}
   });
   try {

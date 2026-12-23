@@ -16,158 +16,81 @@ const writeJsonSafely = (filePath, data) => {
   fs.writeFileSync(filePath, JSON.stringify(history, null, 2));
 };
 
-const waitForResponseData = (
-  page,
-  urlFragment,
-  outputPath,
-  timeoutMs = 30000,
-) => {
-  return new Promise((resolve, reject) => {
-    let timer = null;
-    const onResponse = async (res) => {
-      if (res.url().includes(urlFragment)) {
-        try {
-          const json = await res.json();
-          writeJsonSafely(outputPath, json);
-          resolve(json);
-        } catch (err) {
-          reject(err);
-        }
-      }
-    };
-
-    let resolvedOrRejected = false;
-
-    const cleanup = () => {
-      clearTimeout(timer);
+const waitForResponseData = (page, urlFragment, outputPath, timeoutMs = 30000) =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
       page.off("response", onResponse);
-    };
-
-    const finish = (value) => {
-      if (resolvedOrRejected) return;
-      resolvedOrRejected = true;
-      cleanup();
-      resolve(value);
-    };
-
-    const fail = (error) => {
-      if (resolvedOrRejected) return;
-      resolvedOrRejected = true;
-      cleanup();
-      reject(error);
-    };
-
-    page.on("response", async (res) => {
-      if (res.url().includes(urlFragment)) {
-        try {
-          const json = await res.json();
-          writeJsonSafely(outputPath, json);
-          finish(json);
-        } catch (err) {
-          fail(err);
-        }
+      reject(new Error(`Timeout waiting for response: ${urlFragment}`));
+    }, timeoutMs);
+    const onResponse = async (res) => {
+      if (!res.url().includes(urlFragment)) return;
+      try {
+        const json = await res.json();
+        clearTimeout(timer);
+        page.off("response", onResponse);
+        writeJsonSafely(outputPath, json);
+        resolve(json);
+      } catch (err) {
+        clearTimeout(timer);
+        page.off("response", onResponse);
+        reject(err);
       }
-    });
-
-    timer = setTimeout(() => {
-      fail(new Error(`Timeout waiting for response: ${urlFragment}`));
-    }, timeoutMs);
+    };
+    page.on("response", onResponse);
   });
-};
-
-const waitForResponseData2 = (
-  page,
-  urlFragment,
-  outputPath,
-  getPageAmount,
-  timeoutMs = 60000,
-) => {
-  return new Promise(async (resolve, reject) => {
-    let timer = null;
-    let data = [];
-
-    let resolvedOrRejected = false;
-
-    const cleanup = () => {
-      clearTimeout(timer);
-    };
-
-    const finish = (value) => {
-      if (resolvedOrRejected) return;
-      resolvedOrRejected = true;
-      cleanup();
-      resolve(value);
-    };
-
-    const fail = (error) => {
-      if (resolvedOrRejected) return;
-      resolvedOrRejected = true;
-      cleanup();
-      reject(error);
-    };
-    timer = setTimeout(() => {
-      fail(new Error(`Timeout waiting for response: ${urlFragment}`));
-    }, timeoutMs);
-
-    for (let i = 0; i < getPageAmount; i++) {
-      const responsePromise = page.waitForResponse((res) =>
-        res.url().includes("/get-published-game-previews"),
-      );
-      const res = await responsePromise;
-      const json = await res.json();
-      data.push(...json.results);
-      await page
-        .locator("div.CustomGamePagination > div:last-child:has(> i)")
-        .last()
-        .evaluate((el) => el.click());
-    }
-    console.log(data);
-    writeJsonSafely(outputPath, { results: data });
-    cleanup();
-    resolve({ results: data });
-  });
-};
 
 const setAllCCus = async (browser) => {
   const page = await browser.newPage();
   try {
-    const responsePromise = waitForResponseData(
-      page,
-      "/get-game-ccus",
-      "data.json",
-    );
-    await page.goto("https://bloxd.io", {
-      waitUntil: "load",
-      timeout: 300000,
-    });
+    const responsePromise = waitForResponseData(page, "/get-game-ccus", "data.json");
+    await page.goto("https://bloxd.io", { waitUntil: "load", timeout: 300000 });
     console.log("navigated all CCus");
     await responsePromise;
-  } catch (err) {
-    console.log("setAllCCus error:", err.message);
-    process.exit(1);
   } finally {
     await page.close().catch(() => {});
   }
 };
 
+// The custom games page no longer has the old CustomGamePagination
+// element; pagination is plain ?page=N navigation. Capture every
+// get-published-game-previews response while walking the pages and
+// dedupe by schematicId (page 1 fires several shelf requests).
+const CUSTOM_GAME_PAGES = 10;
+
 const setPublishedGame = async (browser) => {
   const page = await browser.newPage();
+  const byId = new Map();
+  page.on("response", async (res) => {
+    if (!res.url().includes("/get-published-game-previews")) return;
+    try {
+      const json = await res.json();
+      for (const game of json.results ?? []) {
+        if (game.schematicId && !byId.has(game.schematicId)) {
+          byId.set(game.schematicId, game);
+        }
+      }
+    } catch {}
+  });
   try {
-    const responsePromise = waitForResponseData2(
-      page,
-      "/get-published-game-preview",
-      "custom_game_data.json",
-      10,
-    );
-    await page.goto("https://bloxd.io/custom-games", {
-      waitUntil: "load",
-      timeout: 300000,
-    });
-    console.log("navigated published game");
-    await responsePromise;
-  } catch (err) {
-    console.log("setPublishedGame error:", err.message);
-    process.exit(1);
+    for (let pageNumber = 1; pageNumber <= CUSTOM_GAME_PAGES; pageNumber++) {
+      const before = byId.size;
+      await page.goto(`https://bloxd.io/custom-games?page=${pageNumber}`, {
+        waitUntil: "load",
+        timeout: 300000,
+      });
+      // Wait until this page's previews arrive (or give up on the page).
+      const deadline = Date.now() + 30000;
+      while (byId.size === before && Date.now() < deadline) {
+        await page.waitForTimeout(500);
+      }
+      console.log(`custom games page ${pageNumber}: ${byId.size} games so far`);
+      if (byId.size === before) {
+        console.log(`no new games on page ${pageNumber}, stopping`);
+        break;
+      }
+    }
+    if (byId.size === 0) throw new Error("no custom games captured");
+    writeJsonSafely("custom_game_data.json", { results: [...byId.values()] });
   } finally {
     await page.close().catch(() => {});
   }
@@ -176,11 +99,20 @@ const setPublishedGame = async (browser) => {
 (async () => {
   const browser = await chromium.launch({ headless: true });
   try {
-    await Promise.all([setAllCCus(browser), //setPublishedGame(browser)
-                       ]);
-  } catch (err) {
-    console.log("Global error:", err.message);
-    process.exit(1);
+    const results = await Promise.allSettled([
+      setAllCCus(browser),
+      setPublishedGame(browser),
+    ]);
+    // One task failing must not block committing the other's data,
+    // so only fail the run when both tasks failed.
+    let failures = 0;
+    for (const result of results) {
+      if (result.status === "rejected") {
+        failures++;
+        console.log("task error:", result.reason?.message ?? result.reason);
+      }
+    }
+    if (failures === results.length) process.exitCode = 1;
   } finally {
     await browser.close().catch(() => {});
   }
